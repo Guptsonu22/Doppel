@@ -34,7 +34,7 @@ A naive scheduler using per-reminder `setTimeout` timers or in-memory cron jobs 
 - **Payment Settlement & Duplicate Prevention**: Mark any billing month (`YYYY-MM`) as `PAID` with actual amount paid and notes, while preserving the active recurring reminder for future months. Unique compound index prevents duplicate payment records per reminder and month.
 - **Payment History**: Per-reminder and global paginated history displaying billing month, due date, expected vs. paid amount, status, and settlement timestamp (retained even after soft-deleting a reminder).
 - **Dashboard Summary**: Live counts for total, active, upcoming, paid, pending, and overdue payments, fixed monthly total, recent payment activity, and recent worker delivery logs.
-- **Decoupled Scheduling Pipeline**: Indexed UTC `nextRunAt` polling + atomic lease claim + Transactional Outbox pattern + Redis/BullMQ queue + idempotent worker.
+- **Decoupled Scheduling Pipeline**: Indexed UTC `nextRunAt` polling + fenced `lockToken` lease & `scheduleVersion` optimistic concurrency + idempotent `STAGING -> PENDING` Outbox pattern + Redis/BullMQ queue + idempotent worker.
 
 ---
 
@@ -78,7 +78,7 @@ flowchart LR
 
 1. **`users`**: Stores `name`, unique lowercase `email`, `passwordHash` (`select: false`), and default `timezone`.
    - Index: `{ email: 1 }` (unique).
-2. **`reminders`**: Stores reminder details (`title`, `category`, `personName`, `description`, nullable `amount`, `currency`, `dueDay`, `reminderTime`, `timezone`, `frequency`, `notificationChannel`, `status`, `nextRunAt`, `lockedUntil`, `deletedAt`).
+2. **`reminders`**: Stores reminder details (`title`, `category`, `personName`, `description`, nullable `amount`, `currency`, `dueDay`, `reminderTime`, `timezone`, `frequency`, `notificationChannel`, `status`, `nextRunAt`, `lockedUntil`, `lockToken`, `scheduleVersion`, `deletedAt`).
    - Indexes:
      - `{ status: 1, nextRunAt: 1 }` (core due-reminder index)
      - `{ status: 1, deletedAt: 1, nextRunAt: 1, lockedUntil: 1 }` (scheduler lease-safe polling)
@@ -88,7 +88,7 @@ flowchart LR
 3. **`paymentoccurrences`**: Tracks each monthly billing cycle (`occurrenceKey` formatted `YYYY-MM`, `dueDate`, `amountDue`, `amountPaid`, `status`, `paidAt`, `notes`).
    - Unique compound index: `{ reminderId: 1, occurrenceKey: 1 }` prevents duplicate payment records for the same month.
    - Query indexes: `{ userId: 1, occurrenceKey: 1, status: 1 }` and `{ userId: 1, dueDate: -1 }`.
-4. **`notificationoutboxes`**: Stores pending/dispatched notification events (`occurrenceKey`, `notificationType`, `channel`, lightweight `payload`, `status` in `PENDING | PROCESSING | DISPATCHED | SKIPPED | FAILED`, `attempts`, `lockedAt`, `lastError`).
+4. **`notificationoutboxes`**: Stores staged/pending/dispatched notification events (`occurrenceKey`, `notificationType`, `channel`, lightweight `payload`, `scheduleVersion`, `stagingLockToken`, `status` in `STAGING | PENDING | PROCESSING | DISPATCHED | SKIPPED | FAILED`, `attempts`, `lockedAt`, `lastError`).
    - Unique compound index: `{ reminderId: 1, occurrenceKey: 1, notificationType: 1 }` prevents duplicate outbox events.
    - Poll index: `{ status: 1, createdAt: 1 }`.
 5. **`notificationdeliveries`**: Records worker execution outcomes (`status`, `providerName`, `providerMessageId`, `errorMessage`, `sentAt`, `attempts`).
@@ -179,8 +179,19 @@ Assuming **1,000,000 users × 6 reminders ≈ 6,000,000 active recurring reminde
 
 ---
 
-## 11. Failure & Retry Handling
+## 11. Failure, Consistency & Retry Handling
 
+- **Standalone MongoDB Consistency Model (No Multi-Document ACID Transactions)**:
+  - Standalone MongoDB deployments (such as local dev or a single Docker container without a replica set) do not support multi-document transactions. Therefore, the scheduler's writes across `PaymentOccurrence`, `NotificationOutbox`, and `Reminder` are **not** executed inside a single multi-document ACID transaction.
+  - Instead, consistency is achieved through **fenced leases, optimistic versioning, two-phase `STAGING -> PENDING` outbox promotion, and idempotent crash recovery**:
+    1. The scheduler acquires a 30s lease with a unique `lockToken` and records `scheduleVersion`.
+    2. User edits, pause/resume, and soft-deletes use conditional `$inc: { scheduleVersion: 1 }` updates and **never** clear `lockedUntil` or `lockToken`.
+    3. The scheduler creates `PaymentOccurrence` (`PENDING`) and `NotificationOutbox` (`STAGING`, invisible to the dispatcher).
+    4. The scheduler atomically advances `Reminder.nextRunAt` only if `lockToken`, `scheduleVersion`, `status: 'ACTIVE'`, `deletedAt: null`, and `nextRunAt` still match. If any changed, it aborts, deletes only its own `STAGING` outbox (and freshly created `PENDING` occurrence), and releases only its own `lockToken`.
+    5. Only after the fenced `Reminder` advance succeeds is the outbox promoted from `STAGING` to `PENDING`.
+    6. **Crash Recovery**: If a scheduler crashes before advancing `nextRunAt`, lease expiry allows a successor to adopt the `STAGING` row idempotently via unique indexes. If it crashes *after* advancing `nextRunAt` but *before* promoting `STAGING -> PENDING`, the dispatcher's orphan recovery promotes `STAGING` rows older than 35s when `Reminder.nextRunAt` has already advanced and `scheduleVersion` still matches.
+- **Strengthening Production Consistency with Replica Set Transactions**:
+  - When deployed on a **MongoDB Replica Set** in production, the scheduler can wrap `PaymentOccurrence` insertion, `NotificationOutbox` (`PENDING`) creation, and the fenced `Reminder.nextRunAt` update inside a single `session.withTransaction(...)` block. This provides atomic all-or-nothing durability across all three collections, removing the intermediate `STAGING` state and orphan-recovery window.
 - **Outbox Stale Lock Recovery**: If a dispatcher crashes mid-enqueue, `PROCESSING` rows older than 60s are automatically reclaimed on the next dispatcher tick.
 - **BullMQ Exponential Backoff**: Transient provider failures trigger up to 5 retries with exponential backoff (`2s, 4s, 8s, 16s, 32s`).
 - **Dead-Letter Tracking**: After exhausting attempts, the worker updates `NotificationOutbox.status = 'FAILED'` with `lastError` and preserves the failed BullMQ job (`removeOnFail: false`) and `NotificationDelivery.status = 'FAILED'` record.
@@ -273,5 +284,5 @@ npm run build
 ## 16. Known Limitations & Future Improvements
 
 - **Mock Notification Provider**: `MockNotificationProvider` logs and persists `MOCK_DELIVERED` records; real external delivery requires plugging in Resend/SendGrid (`EMAIL`), Firebase Cloud Messaging (`PUSH`), and Twilio (`SMS`) adapters implementing `NotificationProvider`.
-- **Single-Host Verification**: Horizontal multi-scheduler claiming and BullMQ retries are verified in integration tests, while multi-million-row sharded load testing remains future work.
+- **Single-Host & Test Verification**: Automated verification covers 28 backend tests (8 test files) and 5 frontend component/page tests (1 test file) against local MongoDB and Redis (`Memurai`). Multi-million-row sharded load testing and replica-set session transactions remain production work.
 - **Upcoming Enhancements**: Advance reminder lead-time (e.g., "remind 2 days before due date"), weekly/quarterly recurrences, receipt attachment uploads, and user-facing dead-letter retry controls.

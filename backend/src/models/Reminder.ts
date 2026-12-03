@@ -36,6 +36,8 @@ export interface IReminder extends Document {
   status: ReminderStatus;
   nextRunAt: Date;
   lockedUntil: Date | null;
+  lockToken: string | null;
+  scheduleVersion: number;
   deletedAt: Date | null;
   createdAt: Date;
   updatedAt: Date;
@@ -133,6 +135,15 @@ const reminderSchema = new Schema<IReminder>(
     lockedUntil: {
       type: Date,
       default: null,
+    },
+    lockToken: {
+      type: String,
+      default: null,
+    },
+    scheduleVersion: {
+      type: Number,
+      required: true,
+      default: 1,
     },
     deletedAt: {
       type: Date,

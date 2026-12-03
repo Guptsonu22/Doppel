@@ -1,5 +1,6 @@
 import mongoose from 'mongoose';
 import {
+  IReminder,
   NotificationChannel,
   Reminder,
   ReminderCategory,
@@ -16,6 +17,15 @@ import {
 
 function escapeRegex(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function buildScheduleVersionFilter(version: number | undefined) {
+  if (typeof version === 'number') {
+    return version === 1
+      ? { $or: [{ scheduleVersion: 1 }, { scheduleVersion: { $exists: false } }] }
+      : { scheduleVersion: version };
+  }
+  return { scheduleVersion: { $exists: false } };
 }
 
 export interface CreateReminderInput {
@@ -52,6 +62,8 @@ export async function createReminder(userId: string, input: CreateReminderInput)
     ...input,
     nextRunAt,
     lockedUntil: null,
+    lockToken: null,
+    scheduleVersion: 1,
     deletedAt: null,
   });
 
@@ -180,37 +192,47 @@ export async function getReminderById(userId: string, reminderIdRaw: string) {
   };
 }
 
+/**
+ * Updates a reminder atomically using optimistic `scheduleVersion` fencing without clearing
+ * active scheduler leases (`lockedUntil` / `lockToken`). Incrementing `scheduleVersion` causes any
+ * concurrent in-flight scheduler run holding the previous version to abort safely.
+ */
 export async function updateReminder(
   userId: string,
   reminderIdRaw: string,
   updates: UpdateReminderInput
 ) {
   const reminderId = assertValidObjectId(reminderIdRaw, 'reminder ID');
-  const existing = await Reminder.findById(reminderId);
+  const maxAttempts = 3;
 
-  if (!existing || existing.deletedAt !== null) {
-    throw new AppError('Reminder not found', 404, 'REMINDER_NOT_FOUND');
-  }
-  if (existing.userId.toString() !== userId) {
-    throw new AppError('You do not have permission to update this reminder', 403, 'FORBIDDEN');
-  }
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    const existing = await Reminder.findById(reminderId).lean();
 
-  const nextDueDay = updates.dueDay ?? existing.dueDay;
-  const nextReminderTime = updates.reminderTime ?? existing.reminderTime;
-  const nextTimezone = updates.timezone ?? existing.timezone;
-  const nextFrequency = updates.frequency ?? existing.frequency;
-  const nextStatus = updates.status ?? existing.status;
+    if (!existing || existing.deletedAt !== null) {
+      throw new AppError('Reminder not found', 404, 'REMINDER_NOT_FOUND');
+    }
+    if (existing.userId.toString() !== userId) {
+      throw new AppError('You do not have permission to update this reminder', 403, 'FORBIDDEN');
+    }
 
-  const scheduleChanged =
-    updates.dueDay !== undefined ||
-    updates.reminderTime !== undefined ||
-    updates.timezone !== undefined ||
-    updates.frequency !== undefined ||
-    (updates.status === 'ACTIVE' && existing.status !== 'ACTIVE');
+    const nextDueDay = updates.dueDay ?? existing.dueDay;
+    const nextReminderTime = updates.reminderTime ?? existing.reminderTime;
+    const nextTimezone = updates.timezone ?? existing.timezone;
+    const nextFrequency = updates.frequency ?? existing.frequency;
+    const nextStatus = updates.status ?? existing.status;
 
-  const now = new Date();
-  const nextRunAt = scheduleChanged
-    ? calculateNextRunDate(
+    const scheduleChanged =
+      updates.dueDay !== undefined ||
+      updates.reminderTime !== undefined ||
+      updates.timezone !== undefined ||
+      updates.frequency !== undefined ||
+      (updates.status === 'ACTIVE' && existing.status !== 'ACTIVE');
+
+    const now = new Date();
+    const setFields: Record<string, unknown> = { ...updates, status: nextStatus };
+
+    if (scheduleChanged) {
+      setFields.nextRunAt = calculateNextRunDate(
         {
           dueDay: nextDueDay,
           reminderTime: nextReminderTime,
@@ -218,63 +240,110 @@ export async function updateReminder(
           frequency: nextFrequency,
         },
         now
-      )
-    : existing.nextRunAt;
+      );
+    }
 
-  Object.assign(existing, updates, {
-    nextRunAt,
-    status: nextStatus,
-    lockedUntil: null,
-  });
+    const updated: IReminder | null = await Reminder.findOneAndUpdate(
+      {
+        _id: reminderId,
+        userId: existing.userId,
+        deletedAt: null,
+        ...buildScheduleVersionFilter(existing.scheduleVersion),
+      },
+      {
+        $set: setFields,
+        $inc: { scheduleVersion: 1 },
+      },
+      { new: true, runValidators: true }
+    );
 
-  await existing.save();
+    if (updated) {
+      const occMap = await getCurrentOccurrenceMapForReminders([updated], now);
+      const key = getOccurrenceKey(now, updated.timezone);
+      const occ = occMap.get(`${updated._id.toString()}:${key}`) ?? null;
 
-  const occMap = await getCurrentOccurrenceMapForReminders([existing], now);
-  const key = getOccurrenceKey(now, existing.timezone);
-  const occ = occMap.get(`${existing._id.toString()}:${key}`) ?? null;
+      return {
+        ...updated.toJSON(),
+        currentOccurrence: computeCurrentMonthStatus(updated, occ, now),
+      };
+    }
+  }
 
-  return {
-    ...existing.toJSON(),
-    currentOccurrence: computeCurrentMonthStatus(existing, occ, now),
-  };
+  throw new AppError(
+    'Reminder was modified concurrently; please retry',
+    409,
+    'CONCURRENT_MODIFICATION'
+  );
 }
 
+/**
+ * Pauses or resumes a reminder atomically using `scheduleVersion` fencing without clearing
+ * active scheduler leases (`lockedUntil` / `lockToken`).
+ */
 export async function updateReminderStatus(
   userId: string,
   reminderIdRaw: string,
   status: ReminderStatus
 ) {
   const reminderId = assertValidObjectId(reminderIdRaw, 'reminder ID');
-  const existing = await Reminder.findById(reminderId);
+  const maxAttempts = 3;
 
-  if (!existing || existing.deletedAt !== null) {
-    throw new AppError('Reminder not found', 404, 'REMINDER_NOT_FOUND');
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    const existing = await Reminder.findById(reminderId).lean();
+
+    if (!existing || existing.deletedAt !== null) {
+      throw new AppError('Reminder not found', 404, 'REMINDER_NOT_FOUND');
+    }
+    if (existing.userId.toString() !== userId) {
+      throw new AppError('You do not have permission to update this reminder', 403, 'FORBIDDEN');
+    }
+
+    const now = new Date();
+    const setFields: Record<string, unknown> = { status };
+    if (status === 'ACTIVE') {
+      setFields.nextRunAt = calculateNextRunDate(existing, now);
+    }
+
+    const updated = await Reminder.findOneAndUpdate(
+      {
+        _id: reminderId,
+        userId: existing.userId,
+        deletedAt: null,
+        ...buildScheduleVersionFilter(existing.scheduleVersion),
+      },
+      {
+        $set: setFields,
+        $inc: { scheduleVersion: 1 },
+      },
+      { new: true, runValidators: true }
+    );
+
+    if (updated) {
+      const occMap = await getCurrentOccurrenceMapForReminders([updated], now);
+      const key = getOccurrenceKey(now, updated.timezone);
+      const occ = occMap.get(`${updated._id.toString()}:${key}`) ?? null;
+
+      return {
+        ...updated.toJSON(),
+        currentOccurrence: computeCurrentMonthStatus(updated, occ, now),
+      };
+    }
   }
-  if (existing.userId.toString() !== userId) {
-    throw new AppError('You do not have permission to update this reminder', 403, 'FORBIDDEN');
-  }
 
-  const now = new Date();
-  existing.status = status;
-  existing.lockedUntil = null;
-  if (status === 'ACTIVE') {
-    existing.nextRunAt = calculateNextRunDate(existing, now);
-  }
-  await existing.save();
-
-  const occMap = await getCurrentOccurrenceMapForReminders([existing], now);
-  const key = getOccurrenceKey(now, existing.timezone);
-  const occ = occMap.get(`${existing._id.toString()}:${key}`) ?? null;
-
-  return {
-    ...existing.toJSON(),
-    currentOccurrence: computeCurrentMonthStatus(existing, occ, now),
-  };
+  throw new AppError(
+    'Reminder was modified concurrently; please retry',
+    409,
+    'CONCURRENT_MODIFICATION'
+  );
 }
 
+/**
+ * Soft-deletes a reminder atomically, incrementing `scheduleVersion` so any concurrent
+ * scheduler holding a lease aborts before promoting an outbox notification.
+ */
 export async function softDeleteReminder(userId: string, reminderIdRaw: string) {
   const reminderId = assertValidObjectId(reminderIdRaw, 'reminder ID');
-  const existing = await Reminder.findById(reminderId);
+  const existing = await Reminder.findById(reminderId).lean();
 
   if (!existing || existing.deletedAt !== null) {
     throw new AppError('Reminder not found', 404, 'REMINDER_NOT_FOUND');
@@ -283,12 +352,25 @@ export async function softDeleteReminder(userId: string, reminderIdRaw: string) 
     throw new AppError('You do not have permission to delete this reminder', 403, 'FORBIDDEN');
   }
 
-  existing.deletedAt = new Date();
-  existing.lockedUntil = null;
-  await existing.save();
+  const deleted = await Reminder.findOneAndUpdate(
+    {
+      _id: reminderId,
+      userId: existing.userId,
+      deletedAt: null,
+    },
+    {
+      $set: { deletedAt: new Date() },
+      $inc: { scheduleVersion: 1 },
+    },
+    { new: true }
+  );
+
+  if (!deleted) {
+    throw new AppError('Reminder not found', 404, 'REMINDER_NOT_FOUND');
+  }
 
   return {
-    id: existing._id.toString(),
-    deletedAt: existing.deletedAt,
+    id: deleted._id.toString(),
+    deletedAt: deleted.deletedAt,
   };
 }

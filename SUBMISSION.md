@@ -46,11 +46,11 @@ All endpoints enforce JWT authentication (except `/register`, `/login`, `/health
 ## 4. Database Design
 
 - **`users`**: `name`, unique `email`, `passwordHash` (`select: false`), `timezone`.
-- **`reminders`**: `userId`, `title`, `category`, `personName`, `description`, nullable `amount`, `currency`, `dueDay`, `reminderTime`, `timezone`, `frequency`, `notificationChannel`, `status`, `nextRunAt`, `lockedUntil`, `deletedAt`.
+- **`reminders`**: `userId`, `title`, `category`, `personName`, `description`, nullable `amount`, `currency`, `dueDay`, `reminderTime`, `timezone`, `frequency`, `notificationChannel`, `status`, `nextRunAt`, `lockedUntil`, `lockToken`, `scheduleVersion`, `deletedAt`.
   - Key indexes: `{ status: 1, nextRunAt: 1 }`, `{ status: 1, deletedAt: 1, nextRunAt: 1, lockedUntil: 1 }`, `{ userId: 1, nextRunAt: 1 }`, `{ userId: 1, deletedAt: 1, nextRunAt: 1 }`, `{ userId: 1, deletedAt: 1, category: 1, status: 1 }`.
 - **`paymentoccurrences`**: `userId`, `reminderId`, `occurrenceKey` (`YYYY-MM`), `dueDate`, `amountDue`, `amountPaid`, `currency`, `status` (`PENDING`, `PAID`, `OVERDUE`, `SKIPPED`), `paidAt`, `notes`.
   - Unique compound index `{ reminderId: 1, occurrenceKey: 1 }` prevents duplicate payments for the same billing month.
-- **`notificationoutboxes`**: `reminderId`, `userId`, `occurrenceKey`, `notificationType`, `channel`, `payload`, `status` (`PENDING`, `PROCESSING`, `DISPATCHED`, `SKIPPED`, `FAILED`), `attempts`, `lockedAt`, `lastError`.
+- **`notificationoutboxes`**: `reminderId`, `userId`, `occurrenceKey`, `notificationType`, `channel`, `payload`, `scheduleVersion`, `stagingLockToken`, `status` (`STAGING`, `PENDING`, `PROCESSING`, `DISPATCHED`, `SKIPPED`, `FAILED`), `attempts`, `lockedAt`, `lastError`.
   - Unique compound index `{ reminderId: 1, occurrenceKey: 1, notificationType: 1 }` ensures one outbox record per reminder occurrence.
 - **`notificationdeliveries`**: `outboxId`, `reminderId`, `userId`, `occurrenceKey`, `channel`, `status`, `providerName`, `providerMessageId`, `errorMessage`, `sentAt`, `attempts`.
   - Unique compound index `{ reminderId: 1, occurrenceKey: 1, channel: 1 }` prevents duplicate delivery records per occurrence and channel.
@@ -74,8 +74,8 @@ All endpoints enforce JWT authentication (except `/register`, `/login`, `/health
    - If the local due moment is strictly after `now`, schedules this month; otherwise advances to next month and re-clamps `dueDay`.
    - Converts the result to UTC in `nextRunAt`.
 2. The scheduler runs periodically, querying `{ status: 'ACTIVE', deletedAt: null, nextRunAt: { $lte: now } }` in batches (`limit: 100`).
-3. It acquires an atomic 30s `lockedUntil` lease via `findOneAndUpdate`, creates the `PaymentOccurrence` idempotently, creates a `NotificationOutbox` event (skipping notification if that month is already `PAID`), and advances `nextRunAt` to next month before releasing the lease.
-4. The outbox dispatcher publishes pending outbox rows to BullMQ using deterministic job IDs (`reminder_<id>_<YYYY-MM>_<type>`).
+3. It acquires an atomic 30s lease with a unique `lockToken` (`findOneAndUpdate`), checks `scheduleVersion`, idempotently writes `PaymentOccurrence` and a `STAGING` `NotificationOutbox` event (skipping if that month is already `PAID`), atomically advances `nextRunAt` only if `lockToken` and `scheduleVersion` still match, and then promotes `STAGING -> PENDING`. User edits/pauses/deletes increment `scheduleVersion` without clearing `lockedUntil`, ensuring an in-flight scheduler aborts cleanly rather than emitting stale notifications or overwriting newer user edits.
+4. The outbox dispatcher recovers any orphaned `STAGING` rows (>35s old) from crashed schedulers when `nextRunAt` has already advanced, and publishes `PENDING` outbox rows to BullMQ using deterministic job IDs (`reminder_<id>_<YYYY-MM>_<type>`).
 5. The worker checks that the reminder is still active/non-deleted, unpaid, and not already delivered, calls `NotificationProvider.send()`, and stores the outcome in `NotificationDeliveries`.
 
 ---
@@ -101,7 +101,8 @@ At **1M users × 6 reminders = ~6M reminders**:
 ## 9. Reliability, Retries, and Duplicate Prevention
 
 - **Duplicate Payment Prevention**: Checked in service logic (`409 ALREADY_PAID`) and enforced atomically in MongoDB via unique index `{ reminderId: 1, occurrenceKey: 1 }`.
-- **Duplicate Scheduler Prevention**: Atomic conditional lease (`findOneAndUpdate` on `lockedUntil`) ensures concurrent schedulers cannot double-claim the same due timestamp, backed by the unique outbox index `{ reminderId: 1, occurrenceKey: 1, notificationType: 1 }`.
+- **Duplicate Scheduler & Race Prevention**: Atomic lease acquisition (`lockToken` + `lockedUntil`) combined with `scheduleVersion` optimistic fencing prevents concurrent schedulers from double-claiming and ensures user updates/pauses/deletes are never overwritten by stale scheduler workers. Unique index `{ reminderId: 1, occurrenceKey: 1, notificationType: 1 }` enforces at-most-one outbox row per occurrence.
+- **Standalone MongoDB Consistency vs. Production Replica Set Transactions**: Because standalone MongoDB does not support multi-document transactions, writes across `PaymentOccurrence`, `NotificationOutbox`, and `Reminder` are sequential rather than wrapped in a single ACID transaction. Instead, consistency relies on two-phase `STAGING -> PENDING` outbox promotion, `lockToken` fencing, unique indexes, and idempotent crash recovery (orphan `STAGING` promotion / re-claim on lease expiry). In a production MongoDB Replica Set, wrapping those three writes inside a single `session.withTransaction(...)` block eliminates the intermediate `STAGING` recovery window with true multi-document atomicity.
 - **Duplicate Job/Delivery Prevention**: Deterministic BullMQ `jobId` deduplicates enqueues, and the worker checks `NotificationDelivery` (`{ reminderId, occurrenceKey, channel }` unique index) before calling the provider.
 - **Retries & Failures**: BullMQ retries transient provider errors up to 5 times with exponential backoff (`2s * 2^attempt`). Exhausted failures record `FAILED` in both `NotificationDelivery` and `NotificationOutbox` (dead-lettered for inspection).
 - **Honest Delivery Guarantee**: External notification delivery is **at-least-once**, not strictly exactly-once, because a downstream email/push provider could succeed right before a network drop prevents writing the database acknowledgement.
@@ -112,11 +113,13 @@ At **1M users × 6 reminders = ~6M reminders**:
 
 - Complete TypeScript backend (`backend/src/`) with Express REST APIs, JWT auth, Zod validation, Luxon timezone-aware monthly calculator, atomic scheduler + outbox dispatcher, BullMQ producer & worker, and `MockNotificationProvider`.
 - Complete TypeScript React + Vite + Tailwind CSS frontend (`frontend/src/`) covering Login, Register, Dashboard (with metrics, category/status filters, recent activity, worker deliveries), All Reminders (search, filter, sort, pagination), Create/Edit Reminder, Mark Paid modal, Payment History, and Settings/Timezone.
-- Infrastructure files (`docker-compose.yml`, `.env.example`), CLI demo seed script, ESLint configuration, backend unit/integration tests (`vitest` + `supertest` against real MongoDB and Redis/BullMQ), and frontend component/page tests (`vitest` + React Testing Library).
+- Infrastructure files (`docker-compose.yml`, `.env.example`), CLI demo seed script, ESLint configuration, 28 backend unit/integration tests across 8 files (`vitest` + `supertest` against real MongoDB and Redis/BullMQ), and 5 frontend component/page tests (`vitest` + React Testing Library).
 
 ---
 
 ## 11. What Remains a Production Improvement
+
+- **MongoDB Replica Set Multi-Document Transactions**: Run MongoDB as a replica set and wrap `PaymentOccurrence`, `NotificationOutbox`, and `Reminder` updates in `ClientSession` transactions for all-or-nothing multi-collection atomicity.
 
 - **Real Notification Providers**: Implement concrete `NotificationProvider` adapters for Resend/SendGrid (email), Firebase Cloud Messaging (push), and an SMS provider using real API credentials.
 - **1M-User Load Testing**: Execute distributed load tests (e.g., k6 against API + synthetic 6M reminder benchmark in MongoDB sharded cluster) to tune batch sizes, connection pools, and worker autoscaling thresholds.

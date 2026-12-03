@@ -1,7 +1,14 @@
 import mongoose, { Document, Schema } from 'mongoose';
 import { NOTIFICATION_CHANNELS, NotificationChannel } from './Reminder.js';
 
-export const OUTBOX_STATUSES = ['PENDING', 'PROCESSING', 'DISPATCHED', 'SKIPPED', 'FAILED'] as const;
+export const OUTBOX_STATUSES = [
+  'STAGING',
+  'PENDING',
+  'PROCESSING',
+  'DISPATCHED',
+  'SKIPPED',
+  'FAILED',
+] as const;
 export type OutboxStatus = (typeof OUTBOX_STATUSES)[number];
 
 export const NOTIFICATION_TYPES = ['MONTHLY_DUE'] as const;
@@ -27,6 +34,8 @@ export interface INotificationOutbox extends Document {
   notificationType: NotificationType;
   channel: NotificationChannel;
   payload: OutboxPayload;
+  scheduleVersion: number;
+  stagingLockToken: string | null;
   status: OutboxStatus;
   attempts: number;
   lockedAt: Date | null;
@@ -67,6 +76,15 @@ const notificationOutboxSchema = new Schema<INotificationOutbox>(
     payload: {
       type: Schema.Types.Mixed,
       required: true,
+    },
+    scheduleVersion: {
+      type: Number,
+      required: true,
+      default: 1,
+    },
+    stagingLockToken: {
+      type: String,
+      default: null,
     },
     status: {
       type: String,
