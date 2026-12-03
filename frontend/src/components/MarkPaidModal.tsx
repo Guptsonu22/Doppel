@@ -25,6 +25,11 @@ export function MarkPaidModal({ reminder, onClose, onPaid }: MarkPaidModalProps)
     e.preventDefault();
     setError(null);
 
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(occurrenceKey)) {
+      setError('Billing month must be in YYYY-MM format.');
+      return;
+    }
+
     const parsedAmount = amountPaid.trim() === '' ? undefined : Number(amountPaid);
     if (reminder.amount === null && (parsedAmount === undefined || Number.isNaN(parsedAmount) || parsedAmount <= 0)) {
       setError('Please enter the actual positive amount paid for this variable bill.');
