@@ -339,4 +339,54 @@ describe('Scheduler, Outbox, BullMQ Queue & Notification Worker Tests', () => {
     );
     expect(skipRes.action).toBe('SKIPPED_DELETED_OR_PAUSED');
   });
+
+  it('recovers missed scheduler intervals and handles poison records without infinite loops', async () => {
+    const user = await User.create({
+      name: 'Recovery User',
+      email: 'recovery@example.com',
+      passwordHash: 'hash',
+      timezone: 'Asia/Kolkata',
+    });
+
+    // Missed interval: due Dec 5 09:00 IST, scheduler wakes up Dec 7 12:00 IST
+    const missedDue = new Date('2026-12-05T03:30:00.000Z');
+    const validRem = await Reminder.create({
+      userId: user._id,
+      title: 'Cook Salary',
+      category: 'STAFF_SALARY',
+      amount: 4000,
+      dueDay: 5,
+      reminderTime: '09:00',
+      timezone: 'Asia/Kolkata',
+      status: 'ACTIVE',
+      nextRunAt: missedDue,
+    });
+
+    // Poison record with invalid timezone inserted directly into DB
+    const poisonRem = await Reminder.create({
+      userId: user._id,
+      title: 'Corrupted TZ Reminder',
+      category: 'OTHER',
+      amount: 100,
+      dueDay: 5,
+      reminderTime: '09:00',
+      timezone: 'Invalid/CorruptedZone',
+      status: 'ACTIVE',
+      nextRunAt: missedDue,
+    });
+
+    const recoveryTime = new Date('2026-12-07T06:30:00.000Z');
+    const summary = await runSchedulerTick(recoveryTime, 1);
+
+    expect(summary.outboxCreatedCount).toBe(1);
+    expect(summary.failedCount).toBe(1);
+
+    const refreshedValid = await Reminder.findById(validRem._id);
+    expect(refreshedValid?.nextRunAt.toISOString()).toBe('2027-01-05T03:30:00.000Z');
+    expect(refreshedValid?.lockedUntil).toBeNull();
+
+    // Poison reminder lock was cleanly released after failure without hanging in an infinite loop
+    const refreshedPoison = await Reminder.findById(poisonRem._id);
+    expect(refreshedPoison?.lockedUntil).toBeNull();
+  });
 });

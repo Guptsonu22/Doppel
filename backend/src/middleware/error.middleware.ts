@@ -23,6 +23,16 @@ export function errorHandler(
     return sendError(res, 'Malformed JSON request payload', 'INVALID_JSON', 400);
   }
 
+  // Handle oversized request payload from body-parser / express.json
+  if (
+    typeof err === 'object' &&
+    err !== null &&
+    (('type' in err && (err as { type?: unknown }).type === 'entity.too.large') ||
+      ('status' in err && (err as { status?: unknown }).status === 413))
+  ) {
+    return sendError(res, 'Request payload exceeds allowed size limit', 'PAYLOAD_TOO_LARGE', 413);
+  }
+
   // Handle Mongoose CastError (invalid ObjectId)
   if (err instanceof mongoose.Error.CastError) {
     return sendError(res, 'Invalid resource identifier', 'INVALID_OBJECT_ID', 400);

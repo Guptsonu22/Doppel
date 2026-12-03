@@ -9,7 +9,6 @@ import {
 
 describe('Monthly Date Calculation Engine (dateCalc)', () => {
   it('schedules within current month when due time has not passed yet', () => {
-    // 2026-03-05 08:30 IST = 2026-03-05T03:00:00Z
     const ref = DateTime.fromObject(
       { year: 2026, month: 3, day: 5, hour: 8, minute: 30 },
       { zone: 'Asia/Kolkata' }
@@ -43,29 +42,67 @@ describe('Monthly Date Calculation Engine (dateCalc)', () => {
     expect(nextIst.toISO()).toContain('2026-04-05T09:00:00');
   });
 
+  it('handles dueDay 1, 5, 28, 29, 30 across normal and leap years', () => {
+    const febNonLeapRef = new Date('2026-02-01T00:00:00Z');
+    expect(
+      DateTime.fromJSDate(
+        calculateNextRunDate({ dueDay: 1, reminderTime: '09:00', timezone: 'UTC' }, febNonLeapRef),
+        { zone: 'utc' }
+      ).toFormat('yyyy-MM-dd')
+    ).toBe('2026-02-01');
+    expect(
+      DateTime.fromJSDate(
+        calculateNextRunDate({ dueDay: 28, reminderTime: '09:00', timezone: 'UTC' }, febNonLeapRef),
+        { zone: 'utc' }
+      ).toFormat('yyyy-MM-dd')
+    ).toBe('2026-02-28');
+    expect(
+      DateTime.fromJSDate(
+        calculateNextRunDate({ dueDay: 29, reminderTime: '09:00', timezone: 'UTC' }, febNonLeapRef),
+        { zone: 'utc' }
+      ).toFormat('yyyy-MM-dd')
+    ).toBe('2026-02-28');
+    expect(
+      DateTime.fromJSDate(
+        calculateNextRunDate({ dueDay: 30, reminderTime: '09:00', timezone: 'UTC' }, febNonLeapRef),
+        { zone: 'utc' }
+      ).toFormat('yyyy-MM-dd')
+    ).toBe('2026-02-28');
+
+    const febLeapRef = new Date('2024-02-01T00:00:00Z');
+    expect(
+      DateTime.fromJSDate(
+        calculateNextRunDate({ dueDay: 29, reminderTime: '09:00', timezone: 'UTC' }, febLeapRef),
+        { zone: 'utc' }
+      ).toFormat('yyyy-MM-dd')
+    ).toBe('2024-02-29');
+    expect(
+      DateTime.fromJSDate(
+        calculateNextRunDate({ dueDay: 30, reminderTime: '09:00', timezone: 'UTC' }, febLeapRef),
+        { zone: 'utc' }
+      ).toFormat('yyyy-MM-dd')
+    ).toBe('2024-02-29');
+  });
+
   it('handles dueDay 31 across Jan -> Feb -> Mar -> Apr in non-leap year (2026) without day drift', () => {
     const reminder = { dueDay: 31, reminderTime: '09:00', timezone: 'Asia/Kolkata' };
 
-    // Jan 15 -> Jan 31
     const janRef = new Date('2026-01-15T00:00:00Z');
     const janRun = calculateNextRunDate(reminder, janRef);
     expect(DateTime.fromJSDate(janRun, { zone: 'utc' }).setZone('Asia/Kolkata').toFormat('yyyy-MM-dd HH:mm')).toBe(
       '2026-01-31 09:00'
     );
 
-    // At Jan 31 09:00 IST -> Feb 28 (non-leap year!)
     const febRun = calculateNextRunDate(reminder, janRun);
     expect(DateTime.fromJSDate(febRun, { zone: 'utc' }).setZone('Asia/Kolkata').toFormat('yyyy-MM-dd HH:mm')).toBe(
       '2026-02-28 09:00'
     );
 
-    // At Feb 28 09:00 IST -> Mar 31 (must NOT drift to Mar 28!)
     const marRun = calculateNextRunDate(reminder, febRun);
     expect(DateTime.fromJSDate(marRun, { zone: 'utc' }).setZone('Asia/Kolkata').toFormat('yyyy-MM-dd HH:mm')).toBe(
       '2026-03-31 09:00'
     );
 
-    // At Mar 31 09:00 IST -> Apr 30
     const aprRun = calculateNextRunDate(reminder, marRun);
     expect(DateTime.fromJSDate(aprRun, { zone: 'utc' }).setZone('Asia/Kolkata').toFormat('yyyy-MM-dd HH:mm')).toBe(
       '2026-04-30 09:00'
@@ -75,7 +112,6 @@ describe('Monthly Date Calculation Engine (dateCalc)', () => {
   it('handles leap year February 29 properly (2024 and 2028)', () => {
     const reminder = { dueDay: 31, reminderTime: '09:00', timezone: 'Asia/Kolkata' };
 
-    // At Jan 31 2024 09:00 IST -> Feb 29 2024
     const jan2024 = DateTime.fromObject(
       { year: 2024, month: 1, day: 31, hour: 9, minute: 0 },
       { zone: 'Asia/Kolkata' }
@@ -88,7 +124,6 @@ describe('Monthly Date Calculation Engine (dateCalc)', () => {
       '2024-02-29 09:00'
     );
 
-    // At Feb 29 2024 09:00 IST -> Mar 31 2024
     const mar2024 = calculateNextRunDate(reminder, feb2024);
     expect(DateTime.fromJSDate(mar2024, { zone: 'utc' }).setZone('Asia/Kolkata').toFormat('yyyy-MM-dd HH:mm')).toBe(
       '2024-03-31 09:00'
@@ -112,24 +147,37 @@ describe('Monthly Date Calculation Engine (dateCalc)', () => {
     );
   });
 
-  it('handles cross-midnight UTC vs local timezone boundaries accurately', () => {
-    // 2026-11-30T20:00:00Z is 2026-12-01 01:30 IST (already Dec 1 in Kolkata!)
-    // but in America/New_York it is 2026-11-30 15:00 EST (still Nov 30!).
+  it('handles cross-midnight UTC boundaries and DST transitions in America/New_York', () => {
     const refUtc = new Date('2026-11-30T20:00:00Z');
 
     const istNext = calculateNextRunDate(
       { dueDay: 1, reminderTime: '01:00', timezone: 'Asia/Kolkata' },
       refUtc
     );
-    // 01:00 IST on Dec 1 already passed (it's 01:30 IST), so next is 2027-01-01 01:00 IST
     expect(getOccurrenceKey(istNext, 'Asia/Kolkata')).toBe('2027-01');
 
     const nyNext = calculateNextRunDate(
       { dueDay: 1, reminderTime: '01:00', timezone: 'America/New_York' },
       refUtc
     );
-    // In NY it is still Nov 30, so Dec 1 01:00 EST is upcoming!
     expect(getOccurrenceKey(nyNext, 'America/New_York')).toBe('2026-12');
+
+    // DST spring forward in America/New_York occurs on 2026-03-08 (UTC-5 -> UTC-4)
+    const beforeSpringDst = new Date('2026-03-01T12:00:00Z');
+    const dstSpringDue = calculateNextRunDate(
+      { dueDay: 10, reminderTime: '09:00', timezone: 'America/New_York' },
+      beforeSpringDst
+    );
+    // 2026-03-10 09:00 EDT is UTC-4 -> 13:00Z
+    expect(dstSpringDue.toISOString()).toBe('2026-03-10T13:00:00.000Z');
+
+    // After DST ends on 2026-11-01 (UTC-4 -> UTC-5), Nov 10 09:00 EST is 14:00Z
+    const beforeFallDst = new Date('2026-11-02T12:00:00Z');
+    const dstFallDue = calculateNextRunDate(
+      { dueDay: 10, reminderTime: '09:00', timezone: 'America/New_York' },
+      beforeFallDst
+    );
+    expect(dstFallDue.toISOString()).toBe('2026-11-10T14:00:00.000Z');
   });
 
   it('computes due date for specific occurrenceKey and validates IANA timezones', () => {

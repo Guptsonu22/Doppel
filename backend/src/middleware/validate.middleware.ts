@@ -1,5 +1,5 @@
 import type { NextFunction, Request, Response } from 'express';
-import { ZodError, ZodSchema } from 'zod';
+import { z, ZodError, ZodSchema } from 'zod';
 import { AppError } from '../utils/AppError.js';
 
 const FIELD_ERROR_CODE_MAP: Record<string, string> = {
