@@ -3,12 +3,14 @@ import { Link, useParams } from 'react-router-dom';
 import { ArrowLeft } from 'lucide-react';
 import { Pagination } from '../components/Pagination';
 import { PaymentStatusBadge } from '../components/StatusBadge';
+import { useAuth } from '../hooks/useAuth';
 import { getApiErrorMessage } from '../services/api';
 import { fetchPaymentHistory, fetchReminderHistory } from '../services/payment.service';
 import type { PaginationMeta, PaymentHistoryRecord, PaymentStatus } from '../types';
 import { formatMoney, formatZonedDateTime } from '../utils/format';
 
 export function PaymentHistoryPage() {
+  const { user } = useAuth();
   const { id: reminderId } = useParams<{ id: string }>();
 
   const [reminderTitle, setReminderTitle] = useState<string | null>(null);
@@ -203,7 +205,7 @@ export function PaymentHistoryPage() {
                         {rec.occurrenceKey}
                       </td>
                       <td className="py-3.5 px-4 text-xs text-slate-600 whitespace-nowrap">
-                        {formatZonedDateTime(rec.dueDate)}
+                        {formatZonedDateTime(rec.dueDate, user?.timezone)}
                       </td>
                       <td className="py-3.5 px-4 text-slate-700 whitespace-nowrap">
                         {formatMoney(rec.amountDue, rec.currency)}
@@ -217,7 +219,7 @@ export function PaymentHistoryPage() {
                         <PaymentStatusBadge status={rec.status} />
                       </td>
                       <td className="py-3.5 px-4 text-xs text-slate-600 whitespace-nowrap">
-                        {formatZonedDateTime(rec.paidAt)}
+                        {formatZonedDateTime(rec.paidAt, user?.timezone)}
                       </td>
                     </tr>
                   ))}

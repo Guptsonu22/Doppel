@@ -1,10 +1,10 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Globe2 } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth';
 import { useToast } from '../hooks/useToast';
 import { getApiErrorMessage } from '../services/api';
 import { updateMe } from '../services/auth.service';
-import { COMMON_TIMEZONES } from '../utils/format';
+import { getAvailableTimezones } from '../utils/format';
 
 export function SettingsPage() {
   const { user, setUser } = useAuth();
@@ -15,16 +15,31 @@ export function SettingsPage() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const timezoneOptions = COMMON_TIMEZONES.includes(timezone)
-    ? COMMON_TIMEZONES
-    : [timezone, ...COMMON_TIMEZONES];
+  useEffect(() => {
+    if (user) {
+      setName(user.name);
+      setTimezone(user.timezone);
+    }
+  }, [user]);
+
+  const availableTimezones = getAvailableTimezones();
+  const timezoneOptions = availableTimezones.includes(timezone)
+    ? availableTimezones
+    : [timezone, ...availableTimezones];
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+
+    const trimmedName = name.trim();
+    if (trimmedName.length < 2) {
+      setError('Full name must be at least 2 characters.');
+      return;
+    }
+
     setSaving(true);
     try {
-      const updated = await updateMe({ name: name.trim(), timezone });
+      const updated = await updateMe({ name: trimmedName, timezone });
       setUser(updated);
       showToast('Profile and timezone preferences saved');
     } catch (err) {

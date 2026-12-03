@@ -21,6 +21,22 @@ export const COMMON_TIMEZONES = [
   'Australia/Sydney',
 ];
 
+export function getAvailableTimezones(): string[] {
+  try {
+    const supportedValuesOf = (
+      Intl as unknown as { supportedValuesOf?: (key: string) => string[] }
+    ).supportedValuesOf;
+    if (typeof supportedValuesOf === 'function') {
+      const all = supportedValuesOf('timeZone');
+      const commonSet = new Set(COMMON_TIMEZONES);
+      return [...COMMON_TIMEZONES, ...all.filter((tz) => !commonSet.has(tz))];
+    }
+  } catch {
+    // Fallback to common zones
+  }
+  return COMMON_TIMEZONES;
+}
+
 export function formatMoney(amount: number | null | undefined, currency = 'INR'): string {
   if (amount === null || amount === undefined) {
     return 'Variable';

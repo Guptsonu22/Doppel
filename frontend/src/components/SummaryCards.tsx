@@ -11,6 +11,16 @@ import { formatMoney } from '../utils/format';
 
 export function SummaryCards({ summary }: { summary: DashboardSummary }) {
   const { counts, totals } = summary;
+  const currencyTotals = totals.currencyTotals ?? [];
+
+  let totalAmountDisplay = formatMoney(totals.totalMonthlyKnownAmount, 'INR');
+  if (currencyTotals.length === 1) {
+    totalAmountDisplay = formatMoney(currencyTotals[0].total, currencyTotals[0].currency);
+  } else if (currencyTotals.length > 1) {
+    totalAmountDisplay = currencyTotals
+      .map((entry) => formatMoney(entry.total, entry.currency))
+      .join(' + ');
+  }
 
   const cards = [
     {
@@ -50,7 +60,7 @@ export function SummaryCards({ summary }: { summary: DashboardSummary }) {
     },
     {
       label: 'Monthly Fixed Total',
-      value: formatMoney(totals.totalMonthlyKnownAmount, 'INR'),
+      value: totalAmountDisplay,
       sub:
         totals.variableAmountCount > 0
           ? `${totals.knownAmountCount} fixed · ${totals.variableAmountCount} variable excluded`
@@ -71,7 +81,7 @@ export function SummaryCards({ summary }: { summary: DashboardSummary }) {
             <p className="text-xs font-medium uppercase tracking-wider text-slate-500">
               {card.label}
             </p>
-            <p className="mt-1.5 text-2xl font-semibold text-slate-900 truncate">
+            <p className="mt-1.5 text-2xl font-semibold text-slate-900 truncate" title={card.value}>
               {card.value}
             </p>
             <p className="mt-1 text-xs text-slate-500">{card.sub}</p>

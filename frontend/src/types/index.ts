@@ -115,6 +115,7 @@ export interface DashboardSummary {
     totalMonthlyKnownAmount: number;
     knownAmountCount: number;
     variableAmountCount: number;
+    currencyTotals?: Array<{ currency: string; total: number; count: number }>;
   };
   upcomingReminders: Reminder[];
   recentActivity: PaymentHistoryRecord[];

@@ -1,23 +1,12 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import {
-  Bell,
-  Check,
-  Edit3,
-  Pause,
-  Play,
-  Plus,
-  RefreshCw,
-  Trash2,
-} from 'lucide-react';
+import { Bell, Plus, RefreshCw } from 'lucide-react';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { MarkPaidModal } from '../components/MarkPaidModal';
-import {
-  CategoryBadge,
-  PaymentStatusBadge,
-  ReminderStatusBadge,
-} from '../components/StatusBadge';
+import { ReminderTable } from '../components/ReminderTable';
+import { PaymentStatusBadge } from '../components/StatusBadge';
 import { SummaryCards } from '../components/SummaryCards';
+import { useAuth } from '../hooks/useAuth';
 import { useToast } from '../hooks/useToast';
 import { getApiErrorMessage } from '../services/api';
 import { fetchDashboardSummary } from '../services/payment.service';
@@ -27,7 +16,7 @@ import {
   updateReminderStatus,
 } from '../services/reminder.service';
 import type { DashboardSummary, Reminder } from '../types';
-import { formatMoney, formatOrdinalDay, formatZonedDateTime } from '../utils/format';
+import { formatMoney, formatZonedDateTime } from '../utils/format';
 
 type DashboardFilterKey =
   | 'ALL'
@@ -49,6 +38,7 @@ const FILTER_OPTIONS: Array<{ key: DashboardFilterKey; label: string }> = [
 ];
 
 export function DashboardPage() {
+  const { user } = useAuth();
   const { showToast } = useToast();
   const [summary, setSummary] = useState<DashboardSummary | null>(null);
   const [filteredReminders, setFilteredReminders] = useState<Reminder[]>([]);
@@ -61,56 +51,72 @@ export function DashboardPage() {
   const [deletingReminder, setDeletingReminder] = useState<Reminder | null>(null);
   const [deleting, setDeleting] = useState(false);
 
-  const loadFilteredReminders = useCallback(async (filter: DashboardFilterKey) => {
-    setListLoading(true);
-    try {
-      const params: Parameters<typeof listReminders>[0] = {
-        page: 1,
-        limit: 12,
-        sortBy: 'nextRunAt',
-        sortOrder: 'asc',
-      };
-      if (filter === 'STAFF_SALARY' || filter === 'RENT' || filter === 'ELECTRICITY') {
-        params.category = filter;
-      } else if (filter === 'PAID' || filter === 'PENDING' || filter === 'OVERDUE') {
-        params.paymentStatus = filter;
-      }
-      const res = await listReminders(params);
-      setFilteredReminders(res.reminders);
-    } catch (err) {
-      showToast(getApiErrorMessage(err, 'Failed to filter reminders'), 'error');
-    } finally {
-      setListLoading(false);
-    }
-  }, [showToast]);
+  const filterReqSeqRef = useRef(0);
 
-  const loadDashboard = useCallback(async () => {
+  const loadFilteredReminders = useCallback(
+    async (filter: DashboardFilterKey) => {
+      const seq = ++filterReqSeqRef.current;
+      setListLoading(true);
+      try {
+        const params: Parameters<typeof listReminders>[0] = {
+          page: 1,
+          limit: 12,
+          sortBy: 'nextRunAt',
+          sortOrder: 'asc',
+        };
+        if (filter === 'STAFF_SALARY' || filter === 'RENT' || filter === 'ELECTRICITY') {
+          params.category = filter;
+        } else if (filter === 'PAID' || filter === 'PENDING' || filter === 'OVERDUE') {
+          params.paymentStatus = filter;
+        }
+        const res = await listReminders(params);
+        if (seq === filterReqSeqRef.current) {
+          setFilteredReminders(res.reminders);
+        }
+      } catch (err) {
+        if (seq === filterReqSeqRef.current) {
+          showToast(getApiErrorMessage(err, 'Failed to filter reminders'), 'error');
+        }
+      } finally {
+        if (seq === filterReqSeqRef.current) {
+          setListLoading(false);
+        }
+      }
+    },
+    [showToast]
+  );
+
+  const loadSummaryOnly = useCallback(async () => {
     setError(null);
     try {
       const data = await fetchDashboardSummary();
       setSummary(data);
-      await loadFilteredReminders(activeFilter);
     } catch (err) {
       setError(getApiErrorMessage(err, 'Failed to load dashboard'));
     } finally {
       setLoading(false);
     }
-  }, [activeFilter, loadFilteredReminders]);
+  }, []);
+
+  const refreshAll = useCallback(async () => {
+    await Promise.all([loadSummaryOnly(), loadFilteredReminders(activeFilter)]);
+  }, [activeFilter, loadFilteredReminders, loadSummaryOnly]);
+
+  // Fetch summary on initial mount only; filter changes only reload the reminder list
+  useEffect(() => {
+    void loadSummaryOnly();
+  }, [loadSummaryOnly]);
 
   useEffect(() => {
-    void loadDashboard();
-  }, [loadDashboard]);
-
-  const handleFilterClick = (filter: DashboardFilterKey) => {
-    setActiveFilter(filter);
-  };
+    void loadFilteredReminders(activeFilter);
+  }, [activeFilter, loadFilteredReminders]);
 
   const handleToggleStatus = async (rem: Reminder) => {
     const nextStatus = rem.status === 'ACTIVE' ? 'PAUSED' : 'ACTIVE';
     try {
       await updateReminderStatus(rem._id, nextStatus);
       showToast(`Reminder ${nextStatus === 'ACTIVE' ? 'resumed' : 'paused'}`);
-      await loadDashboard();
+      await refreshAll();
     } catch (err) {
       showToast(getApiErrorMessage(err, 'Failed to update status'), 'error');
     }
@@ -123,7 +129,7 @@ export function DashboardPage() {
       await deleteReminder(deletingReminder._id);
       showToast('Reminder deleted (history preserved)');
       setDeletingReminder(null);
-      await loadDashboard();
+      await refreshAll();
     } catch (err) {
       showToast(getApiErrorMessage(err, 'Failed to delete reminder'), 'error');
     } finally {
@@ -152,7 +158,7 @@ export function DashboardPage() {
         <p className="text-sm mt-1">{error ?? 'Unknown error'}</p>
         <button
           type="button"
-          onClick={() => void loadDashboard()}
+          onClick={() => void refreshAll()}
           className="mt-4 inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-rose-600 text-white text-sm font-medium hover:bg-rose-700"
         >
           <RefreshCw className="w-4 h-4" />
@@ -174,7 +180,7 @@ export function DashboardPage() {
         <div className="flex items-center gap-3">
           <button
             type="button"
-            onClick={() => void loadDashboard()}
+            onClick={() => void refreshAll()}
             className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-slate-300 bg-white text-sm font-medium text-slate-700 hover:bg-slate-50"
           >
             <RefreshCw className="w-4 h-4" />
@@ -192,7 +198,6 @@ export function DashboardPage() {
 
       <SummaryCards summary={summary} />
 
-      {/* Reminders Section with Quick Filters */}
       <section className="bg-white rounded-xl border border-slate-200 shadow-xs overflow-hidden">
         <div className="p-5 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
           <div>
@@ -208,7 +213,7 @@ export function DashboardPage() {
               <button
                 key={opt.key}
                 type="button"
-                onClick={() => handleFilterClick(opt.key)}
+                onClick={() => setActiveFilter(opt.key)}
                 className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors border ${
                   activeFilter === opt.key
                     ? 'bg-indigo-600 text-white border-indigo-600'
@@ -238,97 +243,15 @@ export function DashboardPage() {
             </Link>
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="bg-slate-50 border-b border-slate-200 text-xs font-semibold uppercase tracking-wider text-slate-500">
-                  <th className="py-3 px-4">Reminder</th>
-                  <th className="py-3 px-4">Amount</th>
-                  <th className="py-3 px-4">Schedule</th>
-                  <th className="py-3 px-4">Next Run (Local)</th>
-                  <th className="py-3 px-4">This Month</th>
-                  <th className="py-3 px-4 text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-200 text-sm">
-                {filteredReminders.map((rem) => {
-                  const isPaid = rem.currentOccurrence.status === 'PAID';
-                  return (
-                    <tr key={rem._id} className="hover:bg-slate-50/70">
-                      <td className="py-3.5 px-4">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="font-medium text-slate-900">{rem.title}</span>
-                          <CategoryBadge category={rem.category} />
-                          <ReminderStatusBadge status={rem.status} />
-                        </div>
-                        {rem.personName && (
-                          <p className="text-xs text-slate-500 mt-0.5">Payee: {rem.personName}</p>
-                        )}
-                      </td>
-                      <td className="py-3.5 px-4 font-medium text-slate-900 whitespace-nowrap">
-                        {formatMoney(rem.amount, rem.currency)}
-                      </td>
-                      <td className="py-3.5 px-4 text-xs text-slate-600 whitespace-nowrap">
-                        Every {formatOrdinalDay(rem.dueDay)} at {rem.reminderTime}
-                        <span className="block text-slate-400">{rem.timezone}</span>
-                      </td>
-                      <td className="py-3.5 px-4 text-xs text-slate-600 whitespace-nowrap">
-                        {formatZonedDateTime(rem.nextRunAt, rem.timezone)}
-                      </td>
-                      <td className="py-3.5 px-4 whitespace-nowrap">
-                        <PaymentStatusBadge status={rem.currentOccurrence.status} />
-                      </td>
-                      <td className="py-3.5 px-4 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center gap-1.5">
-                          {!isPaid && (
-                            <button
-                              type="button"
-                              onClick={() => setPayingReminder(rem)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-medium hover:bg-emerald-700"
-                            >
-                              <Check className="w-3.5 h-3.5" />
-                              Mark Paid
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => void handleToggleStatus(rem)}
-                            title={rem.status === 'ACTIVE' ? 'Pause reminder' : 'Resume reminder'}
-                            className="p-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100"
-                          >
-                            {rem.status === 'ACTIVE' ? (
-                              <Pause className="w-3.5 h-3.5" />
-                            ) : (
-                              <Play className="w-3.5 h-3.5" />
-                            )}
-                          </button>
-                          <Link
-                            to={`/reminders/${rem._id}/edit`}
-                            title="Edit reminder"
-                            className="p-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100"
-                          >
-                            <Edit3 className="w-3.5 h-3.5" />
-                          </Link>
-                          <button
-                            type="button"
-                            onClick={() => setDeletingReminder(rem)}
-                            title="Delete reminder"
-                            className="p-1.5 rounded-lg border border-slate-200 text-rose-600 hover:bg-rose-50"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+          <ReminderTable
+            reminders={filteredReminders}
+            onMarkPaid={setPayingReminder}
+            onToggleStatus={(rem) => void handleToggleStatus(rem)}
+            onDelete={setDeletingReminder}
+          />
         )}
       </section>
 
-      {/* Bottom Grid: Recent Payment Activity + Recent Worker Notification Deliveries */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <section className="bg-white rounded-xl border border-slate-200 shadow-xs overflow-hidden">
           <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
@@ -348,7 +271,7 @@ export function DashboardPage() {
                       {act.reminderTitle}
                     </p>
                     <p className="text-xs text-slate-500">
-                      Month: {act.occurrenceKey} · Due {formatZonedDateTime(act.dueDate)}
+                      Month: {act.occurrenceKey} · Due {formatZonedDateTime(act.dueDate, user?.timezone)}
                     </p>
                   </div>
                   <div className="text-right shrink-0">
@@ -406,7 +329,7 @@ export function DashboardPage() {
                       {del.status}
                     </span>
                     <p className="text-[11px] text-slate-400 mt-1">
-                      {formatZonedDateTime(del.sentAt || del.createdAt)}
+                      {formatZonedDateTime(del.sentAt || del.createdAt, user?.timezone)}
                     </p>
                   </div>
                 </li>
@@ -423,7 +346,7 @@ export function DashboardPage() {
           onPaid={() => {
             setPayingReminder(null);
             showToast('Payment marked as paid');
-            void loadDashboard();
+            void refreshAll();
           }}
         />
       )}

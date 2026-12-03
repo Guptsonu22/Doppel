@@ -5,7 +5,7 @@ import type {
   ReminderFormValues,
   ReminderStatus,
 } from '../types';
-import { COMMON_TIMEZONES } from '../utils/format';
+import { getAvailableTimezones } from '../utils/format';
 
 interface ReminderFormProps {
   initialValues: ReminderFormValues;
@@ -42,9 +42,10 @@ export function ReminderForm({
   const [status, setStatus] = useState<ReminderStatus>(initialValues.status);
   const [localError, setLocalError] = useState<string | null>(null);
 
-  const timezoneOptions = COMMON_TIMEZONES.includes(timezone)
-    ? COMMON_TIMEZONES
-    : [timezone, ...COMMON_TIMEZONES];
+  const availableTimezones = getAvailableTimezones();
+  const timezoneOptions = availableTimezones.includes(timezone)
+    ? availableTimezones
+    : [timezone, ...availableTimezones];
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();

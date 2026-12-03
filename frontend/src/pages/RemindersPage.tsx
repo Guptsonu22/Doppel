@@ -1,23 +1,10 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import {
-  Check,
-  Edit3,
-  History,
-  Pause,
-  Play,
-  Plus,
-  Search,
-  Trash2,
-} from 'lucide-react';
+import { Plus, Search } from 'lucide-react';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { MarkPaidModal } from '../components/MarkPaidModal';
 import { Pagination } from '../components/Pagination';
-import {
-  CategoryBadge,
-  PaymentStatusBadge,
-  ReminderStatusBadge,
-} from '../components/StatusBadge';
+import { ReminderTable } from '../components/ReminderTable';
 import { useToast } from '../hooks/useToast';
 import { getApiErrorMessage } from '../services/api';
 import {
@@ -26,7 +13,6 @@ import {
   updateReminderStatus,
 } from '../services/reminder.service';
 import type { PaginationMeta, Reminder, ReminderCategory, ReminderStatus } from '../types';
-import { formatMoney, formatOrdinalDay, formatZonedDateTime } from '../utils/format';
 
 export function RemindersPage() {
   const { showToast } = useToast();
@@ -40,6 +26,7 @@ export function RemindersPage() {
   });
 
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [category, setCategory] = useState<'ALL' | ReminderCategory>('ALL');
   const [status, setStatus] = useState<'ALL' | ReminderStatus>('ALL');
   const [paymentStatus, setPaymentStatus] = useState<'ALL' | 'PAID' | 'PENDING' | 'OVERDUE'>('ALL');
@@ -53,12 +40,22 @@ export function RemindersPage() {
   const [deletingReminder, setDeletingReminder] = useState<Reminder | null>(null);
   const [deleting, setDeleting] = useState(false);
 
+  const requestSeqRef = useRef(0);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(search.trim());
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [search]);
+
   const fetchReminders = useCallback(async () => {
+    const seq = ++requestSeqRef.current;
     setLoading(true);
     setError(null);
     try {
       const data = await listReminders({
-        search: search.trim() || undefined,
+        search: debouncedSearch || undefined,
         category,
         status,
         paymentStatus,
@@ -67,14 +64,20 @@ export function RemindersPage() {
         page,
         limit: 10,
       });
-      setReminders(data.reminders);
-      setPagination(data.pagination);
+      if (seq === requestSeqRef.current) {
+        setReminders(data.reminders);
+        setPagination(data.pagination);
+      }
     } catch (err) {
-      setError(getApiErrorMessage(err, 'Failed to fetch reminders'));
+      if (seq === requestSeqRef.current) {
+        setError(getApiErrorMessage(err, 'Failed to fetch reminders'));
+      }
     } finally {
-      setLoading(false);
+      if (seq === requestSeqRef.current) {
+        setLoading(false);
+      }
     }
-  }, [search, category, status, paymentStatus, sortBy, sortOrder, page]);
+  }, [debouncedSearch, category, status, paymentStatus, sortBy, sortOrder, page]);
 
   useEffect(() => {
     void fetchReminders();
@@ -124,7 +127,6 @@ export function RemindersPage() {
         </Link>
       </div>
 
-      {/* Filters Bar */}
       <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-xs grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
         <div className="relative sm:col-span-2 lg:col-span-1">
           <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -208,7 +210,6 @@ export function RemindersPage() {
         </select>
       </div>
 
-      {/* Table */}
       <div className="bg-white rounded-xl border border-slate-200 shadow-xs overflow-hidden">
         {error ? (
           <div className="p-6 text-sm text-rose-700 bg-rose-50">{error}</div>
@@ -223,104 +224,13 @@ export function RemindersPage() {
           </div>
         ) : (
           <>
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="bg-slate-50 border-b border-slate-200 text-xs font-semibold uppercase tracking-wider text-slate-500">
-                    <th className="py-3 px-4">Reminder</th>
-                    <th className="py-3 px-4">Amount</th>
-                    <th className="py-3 px-4">Monthly Due</th>
-                    <th className="py-3 px-4">Next Run</th>
-                    <th className="py-3 px-4">Channel</th>
-                    <th className="py-3 px-4">This Month</th>
-                    <th className="py-3 px-4 text-right">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-200 text-sm">
-                  {reminders.map((rem) => {
-                    const isPaid = rem.currentOccurrence.status === 'PAID';
-                    return (
-                      <tr key={rem._id} className="hover:bg-slate-50/70">
-                        <td className="py-3.5 px-4">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="font-medium text-slate-900">{rem.title}</span>
-                            <CategoryBadge category={rem.category} />
-                            <ReminderStatusBadge status={rem.status} />
-                          </div>
-                          {rem.personName && (
-                            <p className="text-xs text-slate-500 mt-0.5">Payee: {rem.personName}</p>
-                          )}
-                        </td>
-                        <td className="py-3.5 px-4 font-medium text-slate-900 whitespace-nowrap">
-                          {formatMoney(rem.amount, rem.currency)}
-                        </td>
-                        <td className="py-3.5 px-4 text-xs text-slate-600 whitespace-nowrap">
-                          {formatOrdinalDay(rem.dueDay)} · {rem.reminderTime}
-                          <span className="block text-slate-400">{rem.timezone}</span>
-                        </td>
-                        <td className="py-3.5 px-4 text-xs text-slate-600 whitespace-nowrap">
-                          {formatZonedDateTime(rem.nextRunAt, rem.timezone)}
-                        </td>
-                        <td className="py-3.5 px-4 text-xs text-slate-600 whitespace-nowrap">
-                          {rem.notificationChannel}
-                        </td>
-                        <td className="py-3.5 px-4 whitespace-nowrap">
-                          <PaymentStatusBadge status={rem.currentOccurrence.status} />
-                        </td>
-                        <td className="py-3.5 px-4 text-right whitespace-nowrap">
-                          <div className="inline-flex items-center gap-1.5">
-                            {!isPaid && (
-                              <button
-                                type="button"
-                                onClick={() => setPayingReminder(rem)}
-                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-medium hover:bg-emerald-700"
-                              >
-                                <Check className="w-3.5 h-3.5" />
-                                Mark Paid
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => void handleToggleStatus(rem)}
-                              title={rem.status === 'ACTIVE' ? 'Pause' : 'Resume'}
-                              className="p-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100"
-                            >
-                              {rem.status === 'ACTIVE' ? (
-                                <Pause className="w-3.5 h-3.5" />
-                              ) : (
-                                <Play className="w-3.5 h-3.5" />
-                              )}
-                            </button>
-                            <Link
-                              to={`/reminders/${rem._id}/history`}
-                              title="Payment history"
-                              className="p-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100"
-                            >
-                              <History className="w-3.5 h-3.5" />
-                            </Link>
-                            <Link
-                              to={`/reminders/${rem._id}/edit`}
-                              title="Edit reminder"
-                              className="p-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100"
-                            >
-                              <Edit3 className="w-3.5 h-3.5" />
-                            </Link>
-                            <button
-                              type="button"
-                              onClick={() => setDeletingReminder(rem)}
-                              title="Delete reminder"
-                              className="p-1.5 rounded-lg border border-slate-200 text-rose-600 hover:bg-rose-50"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
+            <ReminderTable
+              reminders={reminders}
+              showChannel
+              onMarkPaid={setPayingReminder}
+              onToggleStatus={(rem) => void handleToggleStatus(rem)}
+              onDelete={setDeletingReminder}
+            />
             <Pagination pagination={pagination} onPageChange={(next) => setPage(next)} />
           </>
         )}
