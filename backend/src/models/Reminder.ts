@@ -154,7 +154,9 @@ const reminderSchema = new Schema<IReminder>(
 reminderSchema.index({ status: 1, nextRunAt: 1 });
 // Optimized scheduler poll index filtering out soft-deleted records and honoring leases
 reminderSchema.index({ status: 1, deletedAt: 1, nextRunAt: 1, lockedUntil: 1 });
-// User queries sorted by upcoming due date
+// User queries sorted by nextRunAt
+reminderSchema.index({ userId: 1, nextRunAt: 1 });
+// User queries sorted by upcoming due date excluding soft-deleted records
 reminderSchema.index({ userId: 1, deletedAt: 1, nextRunAt: 1 });
 // User filtered queries by category and status
 reminderSchema.index({ userId: 1, deletedAt: 1, category: 1, status: 1 });

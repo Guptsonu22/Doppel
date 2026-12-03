@@ -22,7 +22,7 @@ function mapZodError(err: ZodError): AppError {
   const fieldName = firstIssue?.path?.[0]?.toString() ?? '';
   const code = FIELD_ERROR_CODE_MAP[fieldName] ?? 'VALIDATION_ERROR';
   const message = firstIssue?.message ?? 'Validation failed';
-  return new AppError(message, 400, code, err.flatten().fieldErrors);
+  return new AppError(message, 400, code, z.flattenError(err).fieldErrors);
 }
 
 export function validateBody<T>(schema: ZodSchema<T>) {

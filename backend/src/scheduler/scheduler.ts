@@ -1,3 +1,4 @@
+import mongoose from 'mongoose';
 import { env } from '../config/env.js';
 import { logger } from '../config/logger.js';
 import { NotificationOutbox } from '../models/NotificationOutbox.js';
@@ -18,12 +19,18 @@ export interface SchedulerTickSummary {
   claimedCount: number;
   outboxCreatedCount: number;
   skippedPaidCount: number;
+  failedCount: number;
 }
 
+const MAX_BATCHES_PER_TICK = 1000;
+
 /**
- * Queries due monthly reminders using the indexed (status, deletedAt, nextRunAt) query,
+ * Queries due monthly reminders using the indexed (status, deletedAt, nextRunAt, lockedUntil) query,
  * claims each reminder with an atomic conditional lease update, idempotently writes the
  * occurrence & outbox records, and advances `nextRunAt` to the following month.
+ *
+ * Tracks attempted IDs within a single tick so a malformed/failing record never causes
+ * an infinite loop inside `runSchedulerTick`.
  */
 export async function runSchedulerTick(
   referenceNow: Date = new Date(),
@@ -32,14 +39,25 @@ export async function runSchedulerTick(
   let claimedCount = 0;
   let outboxCreatedCount = 0;
   let skippedPaidCount = 0;
+  let failedCount = 0;
 
-  while (true) {
-    const candidates = await Reminder.find({
+  const attemptedIds = new Set<string>();
+
+  for (let batchNum = 0; batchNum < MAX_BATCHES_PER_TICK; batchNum += 1) {
+    const queryFilter: Record<string, unknown> = {
       status: 'ACTIVE',
       deletedAt: null,
       nextRunAt: { $lte: referenceNow },
       $or: [{ lockedUntil: null }, { lockedUntil: { $lte: referenceNow } }],
-    })
+    };
+
+    if (attemptedIds.size > 0) {
+      queryFilter._id = {
+        $nin: Array.from(attemptedIds).map((id) => new mongoose.Types.ObjectId(id)),
+      };
+    }
+
+    const candidates = await Reminder.find(queryFilter)
       .sort({ nextRunAt: 1 })
       .limit(batchSize)
       .select('_id nextRunAt')
@@ -49,9 +67,8 @@ export async function runSchedulerTick(
       break;
     }
 
-    let claimedInBatch = 0;
-
     for (const candidate of candidates) {
+      attemptedIds.add(candidate._id.toString());
       const leaseExpiry = new Date(referenceNow.getTime() + 30_000);
 
       // Atomic conditional claim prevents multiple scheduler instances from double-processing
@@ -73,7 +90,6 @@ export async function runSchedulerTick(
         continue;
       }
 
-      claimedInBatch += 1;
       claimedCount += 1;
       const dueAtUtc = new Date(claimed.nextRunAt);
 
@@ -155,6 +171,7 @@ export async function runSchedulerTick(
           { $set: { lockedUntil: null } }
         );
       } catch (err) {
+        failedCount += 1;
         logger.error('Failed processing claimed reminder in scheduler', {
           reminderId: claimed._id.toString(),
           error: err instanceof Error ? err.message : String(err),
@@ -166,7 +183,7 @@ export async function runSchedulerTick(
       }
     }
 
-    if (candidates.length < batchSize || claimedInBatch === 0) {
+    if (candidates.length < batchSize) {
       break;
     }
   }
@@ -175,5 +192,6 @@ export async function runSchedulerTick(
     claimedCount,
     outboxCreatedCount,
     skippedPaidCount,
+    failedCount,
   };
 }

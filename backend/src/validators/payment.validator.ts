@@ -17,7 +17,7 @@ export const markPaidSchema = z.object({
       return val;
     },
     z
-      .number({ invalid_type_error: 'Amount paid must be a valid positive number' })
+      .number({ error: 'Amount paid must be a valid positive number' })
       .finite('Amount paid must be finite')
       .positive('Amount paid must be greater than zero')
       .max(100_000_000)
@@ -37,6 +37,6 @@ export const paymentHistoryQuerySchema = z.object({
     .regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Occurrence key must be in YYYY-MM format')
     .optional(),
   status: z.enum(['ALL', ...PAYMENT_STATUSES]).optional().default('ALL'),
-  page: z.coerce.number().int().min(1).default(1),
+  page: z.coerce.number().int().min(1).max(100_000).default(1),
   limit: z.coerce.number().int().min(1).max(100).default(15),
 });

@@ -38,6 +38,7 @@ export async function getDashboardSummary(userId: string, userTimezone: string) 
   let totalMonthlyKnownAmount = 0;
   let knownAmountCount = 0;
   let variableAmountCount = 0;
+  const currencyMap = new Map<string, { total: number; count: number }>();
 
   const enrichedReminders = reminders.map((rem) => {
     const remMonthKey = getOccurrenceKey(now, rem.timezone);
@@ -49,6 +50,12 @@ export async function getDashboardSummary(userId: string, userTimezone: string) 
       if (typeof rem.amount === 'number' && rem.amount > 0) {
         totalMonthlyKnownAmount += rem.amount;
         knownAmountCount += 1;
+        const currCode = rem.currency || 'INR';
+        const existingBucket = currencyMap.get(currCode) ?? { total: 0, count: 0 };
+        currencyMap.set(currCode, {
+          total: existingBucket.total + rem.amount,
+          count: existingBucket.count + 1,
+        });
       } else {
         variableAmountCount += 1;
       }
@@ -133,6 +140,12 @@ export async function getDashboardSummary(userId: string, userTimezone: string) 
     };
   });
 
+  const currencyTotals = Array.from(currencyMap.entries()).map(([currency, bucket]) => ({
+    currency,
+    total: Number(bucket.total.toFixed(2)),
+    count: bucket.count,
+  }));
+
   return {
     currentMonthKey,
     counts: {
@@ -148,6 +161,7 @@ export async function getDashboardSummary(userId: string, userTimezone: string) 
       totalMonthlyKnownAmount: Number(totalMonthlyKnownAmount.toFixed(2)),
       knownAmountCount,
       variableAmountCount,
+      currencyTotals,
     },
     upcomingReminders,
     recentActivity,

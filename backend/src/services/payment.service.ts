@@ -132,6 +132,13 @@ export async function markReminderAsPaid(
       'AMOUNT_REQUIRED'
     );
   }
+  if (!Number.isFinite(resolvedAmountPaid) || resolvedAmountPaid <= 0) {
+    throw new AppError(
+      'Amount paid must be a positive finite number',
+      400,
+      'INVALID_AMOUNT'
+    );
+  }
 
   const dueDate = existing?.dueDate ?? getDueDateForOccurrence(reminder, occurrenceKey);
 

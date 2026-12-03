@@ -56,7 +56,7 @@ export async function runOutboxDispatcherTick(
           { _id: outbox._id },
           {
             $set: {
-              status: 'DISPATCHED',
+              status: 'SKIPPED',
               lockedAt: null,
               lastError: 'Skipped dispatch because reminder was paused or deleted',
             },

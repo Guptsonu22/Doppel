@@ -37,6 +37,7 @@ function signToken(user: IUser): string {
     },
     env.JWT_SECRET,
     {
+      algorithm: 'HS256',
       expiresIn: env.JWT_EXPIRES_IN as jwt.SignOptions['expiresIn'],
     }
   );

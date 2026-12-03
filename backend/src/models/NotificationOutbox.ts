@@ -1,7 +1,7 @@
 import mongoose, { Document, Schema } from 'mongoose';
 import { NOTIFICATION_CHANNELS, NotificationChannel } from './Reminder.js';
 
-export const OUTBOX_STATUSES = ['PENDING', 'PROCESSING', 'DISPATCHED', 'FAILED'] as const;
+export const OUTBOX_STATUSES = ['PENDING', 'PROCESSING', 'DISPATCHED', 'SKIPPED', 'FAILED'] as const;
 export type OutboxStatus = (typeof OUTBOX_STATUSES)[number];
 
 export const NOTIFICATION_TYPES = ['MONTHLY_DUE'] as const;

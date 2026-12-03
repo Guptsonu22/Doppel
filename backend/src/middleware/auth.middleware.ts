@@ -3,6 +3,7 @@ import jwt from 'jsonwebtoken';
 import { env } from '../config/env.js';
 import { User } from '../models/User.js';
 import { AppError } from '../utils/AppError.js';
+import { isValidObjectIdString } from '../utils/objectId.js';
 
 export interface AuthenticatedUser {
   id: string;
@@ -16,8 +17,8 @@ export interface AuthenticatedRequest extends Request {
 }
 
 interface JwtPayload {
-  sub: string;
-  email: string;
+  sub?: unknown;
+  email?: unknown;
 }
 
 export async function requireAuth(
@@ -38,9 +39,17 @@ export async function requireAuth(
 
     let decoded: JwtPayload;
     try {
-      decoded = jwt.verify(token, env.JWT_SECRET) as JwtPayload;
+      const verified = jwt.verify(token, env.JWT_SECRET, { algorithms: ['HS256'] });
+      if (!verified || typeof verified !== 'object') {
+        throw new Error('Malformed token payload');
+      }
+      decoded = verified as JwtPayload;
     } catch {
       throw new AppError('Invalid or expired authentication token', 401, 'INVALID_TOKEN');
+    }
+
+    if (!isValidObjectIdString(decoded.sub)) {
+      throw new AppError('Invalid authentication token subject', 401, 'INVALID_TOKEN');
     }
 
     const user = await User.findById(decoded.sub).select('name email timezone').lean();
