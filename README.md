@@ -82,12 +82,13 @@ flowchart LR
    - Indexes:
      - `{ status: 1, nextRunAt: 1 }` (core due-reminder index)
      - `{ status: 1, deletedAt: 1, nextRunAt: 1, lockedUntil: 1 }` (scheduler lease-safe polling)
+     - `{ userId: 1, nextRunAt: 1 }` (user schedule lookup)
      - `{ userId: 1, deletedAt: 1, nextRunAt: 1 }` (user dashboard & upcoming sort)
      - `{ userId: 1, deletedAt: 1, category: 1, status: 1 }` (filtered user queries)
 3. **`paymentoccurrences`**: Tracks each monthly billing cycle (`occurrenceKey` formatted `YYYY-MM`, `dueDate`, `amountDue`, `amountPaid`, `status`, `paidAt`, `notes`).
    - Unique compound index: `{ reminderId: 1, occurrenceKey: 1 }` prevents duplicate payment records for the same month.
    - Query indexes: `{ userId: 1, occurrenceKey: 1, status: 1 }` and `{ userId: 1, dueDate: -1 }`.
-4. **`notificationoutboxes`**: Stores pending/dispatched notification events (`occurrenceKey`, `notificationType`, `channel`, lightweight `payload`, `status`, `attempts`, `lockedAt`, `lastError`).
+4. **`notificationoutboxes`**: Stores pending/dispatched notification events (`occurrenceKey`, `notificationType`, `channel`, lightweight `payload`, `status` in `PENDING | PROCESSING | DISPATCHED | SKIPPED | FAILED`, `attempts`, `lockedAt`, `lastError`).
    - Unique compound index: `{ reminderId: 1, occurrenceKey: 1, notificationType: 1 }` prevents duplicate outbox events.
    - Poll index: `{ status: 1, createdAt: 1 }`.
 5. **`notificationdeliveries`**: Records worker execution outcomes (`status`, `providerName`, `providerMessageId`, `errorMessage`, `sentAt`, `attempts`).
@@ -120,8 +121,8 @@ All endpoints return JSON in the standard envelope:
 - `PATCH /api/reminders/:id/pay` — Mark billing month (`occurrenceKey`, default current month) as `PAID` with optional `amountPaid` and `notes`. Returns `409 ALREADY_PAID` on duplicates.
 - `GET /api/reminders/:id/history` — Payment history for a single reminder.
 - `GET /api/payments/history` — Paginated global payment history (`occurrenceKey`, `status`, `page`, `limit`).
-- `GET /api/dashboard/summary` — Summary metrics, fixed monthly total, upcoming reminders, recent payments, and recent worker deliveries.
-- `GET /api/health` — Checks MongoDB and Redis connectivity (`200` when healthy, `503` when degraded).
+- `GET /api/dashboard/summary` — Summary metrics, fixed monthly totals (both aggregate and grouped per currency in `currencyTotals`), upcoming reminders, recent payments, and recent worker delivery records.
+- `GET /api/health` — Checks MongoDB and Redis connectivity (`200` when healthy, `503` when degraded; exempt from API rate limiting).
 
 Example Create Request:
 ```bash
@@ -173,8 +174,8 @@ Assuming **1,000,000 users × 6 reminders ≈ 6,000,000 active recurring reminde
 ## 10. Validation & Error Handling
 
 - **Zod Schema Validation**: Enforces required `title`, valid `category`, positive `amount` (or `null`), 3-letter ISO `currency`, integer `dueDay` (1–31), 24h `HH:mm` `reminderTime`, valid IANA `timezone` via Luxon, and `MONTHLY` frequency.
-- **ObjectId & Ownership Enforcement**: `assertValidObjectId` rejects malformed IDs (`400 INVALID_OBJECT_ID`); service checks enforce `reminder.userId === req.user.id` (`403 FORBIDDEN`).
-- **Centralized Error Middleware**: Normalizes `AppError`, malformed JSON, Mongoose `CastError`/`ValidationError`, and Mongo `E11000` errors into consistent `{ success: false, message, code }` JSON responses without leaking stack traces or secrets.
+- **ObjectId & Ownership Enforcement**: `assertValidObjectId` enforces a strict 24-hex ObjectId regex alongside `mongoose.Types.ObjectId.isValid` (`400 INVALID_OBJECT_ID`); service checks enforce `reminder.userId === req.user.id` (`403 FORBIDDEN`). JWT verification locks `HS256` and validates the `sub` claim before database lookup.
+- **Centralized Error Middleware**: Normalizes `AppError`, malformed JSON (`400 INVALID_JSON`), oversized bodies (`413 PAYLOAD_TOO_LARGE`), Mongoose `CastError`/`ValidationError`, and Mongo `E11000` errors into consistent `{ success: false, message, code }` JSON responses without leaking stack traces or secrets.
 
 ---
 
@@ -251,11 +252,14 @@ Open separate terminals (or run via root npm scripts):
 
 ---
 
-## 15. Running Tests & Builds
+## 15. Running Tests, Linting & Builds
 
 ```bash
-# Run all unit + integration tests (requires MongoDB & Redis running)
+# Run all backend and frontend tests (backend tests require MongoDB & Redis running)
 npm test
+
+# Run ESLint across backend and frontend
+npm run lint
 
 # Typecheck both backend and frontend
 npm run typecheck

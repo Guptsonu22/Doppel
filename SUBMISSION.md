@@ -47,10 +47,10 @@ All endpoints enforce JWT authentication (except `/register`, `/login`, `/health
 
 - **`users`**: `name`, unique `email`, `passwordHash` (`select: false`), `timezone`.
 - **`reminders`**: `userId`, `title`, `category`, `personName`, `description`, nullable `amount`, `currency`, `dueDay`, `reminderTime`, `timezone`, `frequency`, `notificationChannel`, `status`, `nextRunAt`, `lockedUntil`, `deletedAt`.
-  - Key indexes: `{ status: 1, nextRunAt: 1 }`, `{ status: 1, deletedAt: 1, nextRunAt: 1, lockedUntil: 1 }`, `{ userId: 1, deletedAt: 1, nextRunAt: 1 }`, `{ userId: 1, deletedAt: 1, category: 1, status: 1 }`.
+  - Key indexes: `{ status: 1, nextRunAt: 1 }`, `{ status: 1, deletedAt: 1, nextRunAt: 1, lockedUntil: 1 }`, `{ userId: 1, nextRunAt: 1 }`, `{ userId: 1, deletedAt: 1, nextRunAt: 1 }`, `{ userId: 1, deletedAt: 1, category: 1, status: 1 }`.
 - **`paymentoccurrences`**: `userId`, `reminderId`, `occurrenceKey` (`YYYY-MM`), `dueDate`, `amountDue`, `amountPaid`, `currency`, `status` (`PENDING`, `PAID`, `OVERDUE`, `SKIPPED`), `paidAt`, `notes`.
   - Unique compound index `{ reminderId: 1, occurrenceKey: 1 }` prevents duplicate payments for the same billing month.
-- **`notificationoutboxes`**: `reminderId`, `userId`, `occurrenceKey`, `notificationType`, `channel`, `payload`, `status`, `attempts`, `lockedAt`, `lastError`.
+- **`notificationoutboxes`**: `reminderId`, `userId`, `occurrenceKey`, `notificationType`, `channel`, `payload`, `status` (`PENDING`, `PROCESSING`, `DISPATCHED`, `SKIPPED`, `FAILED`), `attempts`, `lockedAt`, `lastError`.
   - Unique compound index `{ reminderId: 1, occurrenceKey: 1, notificationType: 1 }` ensures one outbox record per reminder occurrence.
 - **`notificationdeliveries`**: `outboxId`, `reminderId`, `userId`, `occurrenceKey`, `channel`, `status`, `providerName`, `providerMessageId`, `errorMessage`, `sentAt`, `attempts`.
   - Unique compound index `{ reminderId: 1, occurrenceKey: 1, channel: 1 }` prevents duplicate delivery records per occurrence and channel.
@@ -112,7 +112,7 @@ At **1M users × 6 reminders = ~6M reminders**:
 
 - Complete TypeScript backend (`backend/src/`) with Express REST APIs, JWT auth, Zod validation, Luxon timezone-aware monthly calculator, atomic scheduler + outbox dispatcher, BullMQ producer & worker, and `MockNotificationProvider`.
 - Complete TypeScript React + Vite + Tailwind CSS frontend (`frontend/src/`) covering Login, Register, Dashboard (with metrics, category/status filters, recent activity, worker deliveries), All Reminders (search, filter, sort, pagination), Create/Edit Reminder, Mark Paid modal, Payment History, and Settings/Timezone.
-- Infrastructure files (`docker-compose.yml`, `.env.example`), CLI demo seed script, and automated unit + integration test suite (`vitest` + `supertest` against real MongoDB and Redis/BullMQ).
+- Infrastructure files (`docker-compose.yml`, `.env.example`), CLI demo seed script, ESLint configuration, backend unit/integration tests (`vitest` + `supertest` against real MongoDB and Redis/BullMQ), and frontend component/page tests (`vitest` + React Testing Library).
 
 ---
 
