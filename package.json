@@ -1,0 +1,16 @@
+{
+  "name": "monthly-reminder-system",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Monthly Salary & Bill Reminder System scalable to 1M users",
+  "scripts": {
+    "dev:backend": "npm --prefix backend run dev",
+    "dev:scheduler": "npm --prefix backend run scheduler",
+    "dev:worker": "npm --prefix backend run worker",
+    "dev:frontend": "npm --prefix frontend run dev",
+    "seed": "npm --prefix backend run seed",
+    "test": "npm --prefix backend test",
+    "build": "npm --prefix backend run build && npm --prefix frontend run build",
+    "typecheck": "npm --prefix backend run typecheck && npm --prefix frontend run typecheck"
+  }
+}
